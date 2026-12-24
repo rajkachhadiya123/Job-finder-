@@ -62,6 +62,7 @@ OFF_TOPIC = re.compile(r"\b(?:civil|mechanical|electrical|chemical|structural|ge
 
 def match_of(title):
     """(role type, Exact or Related) for a title we want, otherwise (None, None)."""
+    title = re.sub(r"^(analyst|engineer|specialist|consultant), ([^,(-]+)", r"\2 \1", title, flags=re.I)  # "Analyst, marketing"
     for name, pat in ROLES:
         if pat.search(title):
             return name, "Exact"
@@ -76,8 +77,8 @@ def role_of(title):
     return match_of(title)[0]
 
 
-# Job Bank (Government of Canada): searched by title through its public feed, all provinces, all levels.
-JOBBANK = "https://www.jobbank.gc.ca/jobsearch/feed/jobSearchRSSfeed?fage={}&term={}&sort=D&rows=100"
+# Job Bank (Government of Canada): searched by title, newest first, all provinces, all levels.
+JOBBANK = "https://www.jobbank.gc.ca/jobsearch/jobsearch?searchstring={}&sort=D"
 JOBBANK_TERMS = ["business analyst", "business systems analyst", "business intelligence analyst", "systems analyst", "data analyst", "product analyst",
                  "operations analyst", "go to market", "revenue operations", "sales operations", "solutions engineer", "marketing automation",
                  "growth marketing", "digital marketing analyst", "AI automation", "artificial intelligence", "product owner", "digital transformation"]
@@ -189,45 +190,41 @@ def parse_negarprh(text, level):
 
 def parse_jobbank(text):
     out = []
-    for block in re.findall(r"<(?:entry|item)\b.*?</(?:entry|item)>", text, re.S):
-        def tag(t):
-            m = re.search(rf"<{t}\b[^>]*>(.*?)</{t}>", block, re.S)
-            return html.unescape(re.sub(r"^\s*<!\[CDATA\[|\]\]>\s*$", "", m[1])).strip() if m else ""
-        num = re.search(r"jobposting/(\d+)", block)
-        if not num:
+    for block in re.findall(r"<article\b.*?</article>", text, re.S):
+        def part(cls):
+            m = re.search(rf'class="{cls}"[^>]*>(.*?)</(?:li|h3)>', block, re.S)
+            t = re.sub(r'<span class="(?:wb-inv|description)".*?</span>', " ", m[1], flags=re.S) if m else ""
+            return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", t))).strip()
+        num, title = re.search(r"jobposting/(\d+)", block), part("noctitle")
+        if not num or not title:
             continue
-        body = re.sub(r"<[^>]+>", "\n", html.unescape(tag("summary") or tag("description")))
-        body = re.sub(r"[ \t\r\xa0]+", " ", re.sub(r":\s*\n\s*", ": ", body))
-        field = lambda n: (m[1].strip() if (m := re.search(rf"{n}\s*:\s*([^\n]+)", body, re.I)) else "")
-        title = re.sub(r"<[^>]+>", "", tag("title"))
-        title = title[:1].upper() + title[1:]
-        when = tag("updated") or tag("published") or tag("pubDate")
         try:
-            posted = when[:10] if re.match(r"\d{4}-", when) else email.utils.parsedate_to_datetime(when).strftime("%Y-%m-%d")
-        except Exception:
+            posted = dt.datetime.strptime(part("date"), "%B %d, %Y").strftime("%Y-%m-%d")
+        except ValueError:
             posted = ""
-        j = job(field("Employer") or field("Company"), title, [field("Location")], f"https://www.jobbank.gc.ca/jobsearch/jobposting/{num[1]}", posted, level_of(title))
-        j["pay"] = field("Salary")[:60]
+        title = title[:1].upper() + title[1:]
+        j = job(part("business"), title, [part("location")], f"https://www.jobbank.gc.ca/jobsearch/jobposting/{num[1]}", posted, level_of(title))
+        j["pay"] = re.sub(r"^Salary:?\s*", "", part("salary"))[:60]
         out.append(j)
     return out
 
 
-def read_jobbank(days):
+def read_jobbank():
     """One slow request at a time: the site asks for 5 seconds between requests."""
     found, answered = {}, 0
     for i, term in enumerate(JOBBANK_TERMS):
         if i:
             time.sleep(5)
-        code, text, _ = fetch(JOBBANK.format(days, urllib.parse.quote_plus(term)))
-        print(f"  {term}: {code}, {len(re.findall('<(?:entry|item)[ >]', text))} results")
-        if code == 200 and re.search(r"<(?:feed|rss)\b", text):
+        code, text, _ = fetch(JOBBANK.format(urllib.parse.quote_plus(term)))
+        print(f"  {term}: {code}, {text.count('<article')} results")
+        if code == 200 and "jobsearch" in text:
             answered += 1
             for j in parse_jobbank(text):
                 found[j["url"]] = j
     print(f"Job Bank: {answered}/{len(JOBBANK_TERMS)} searches answered, {len(found)} postings read")
     blank = {f: sum(not j[f] for j in found.values()) for f in ("company", "location", "posted", "pay")}
     print("  missing details:", blank)
-    for j in list(found.values())[:12]:
+    for j in sorted(found.values(), key=lambda j: j["posted"], reverse=True)[:40]:
         print("  e.g.", j["posted"], "|", j["title"], "|", j["company"], "|", j["location"], "|", j["pay"], "| wanted:", bool(role_of(j["title"])))
     return (list(found.values()) if answered else None), answered
 
@@ -462,7 +459,7 @@ def run(dry=False):
 
     boards |= {b for b in (discover_boards(j["url"]) for j in jobs.values()) if b}
     gather(LISTS)
-    bank, answered = read_jobbank(30 if first_run or "jobbank" not in state["sources"] else 2)
+    bank, answered = read_jobbank()
     status["jobbank"] = 200 if answered else "no answer"
     if bank is not None:
         results["jobbank"] = bank
@@ -497,7 +494,7 @@ def run(dry=False):
             stale = j["posted"] and j["posted"] < day(now - 3 * 86400)  # an old job on a page we just started reading
             jobs[k] = {**j, "role": role, "match": match, "found": int(now), "in": [name], "mailed": bool(first_run or (new_source and stale))}
             twins[twin_of(j)] = k
-        if name == "jobbank":  # its feed only shows recent days, so a missing job is not a closed one
+        if name == "jobbank":  # its search only shows the newest jobs, so a missing job is not a closed one
             continue
         had = [k for k, j in jobs.items() if name in j["in"] and not j.get("closed")]
         if results[name] or len(had) <= 5:  # a sudden empty reply is treated as a glitch
