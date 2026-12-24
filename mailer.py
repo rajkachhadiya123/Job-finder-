@@ -219,11 +219,16 @@ def read_jobbank(days):
         if i:
             time.sleep(5)
         code, text, _ = fetch(JOBBANK.format(days, urllib.parse.quote_plus(term)))
+        print(f"  {term}: {code}, {len(re.findall('<(?:entry|item)[ >]', text))} results")
         if code == 200 and re.search(r"<(?:feed|rss)\b", text):
             answered += 1
             for j in parse_jobbank(text):
                 found[j["url"]] = j
     print(f"Job Bank: {answered}/{len(JOBBANK_TERMS)} searches answered, {len(found)} postings read")
+    blank = {f: sum(not j[f] for j in found.values()) for f in ("company", "location", "posted", "pay")}
+    print("  missing details:", blank)
+    for j in list(found.values())[:12]:
+        print("  e.g.", j["posted"], "|", j["title"], "|", j["company"], "|", j["location"], "|", j["pay"], "| wanted:", bool(role_of(j["title"])))
     return (list(found.values()) if answered else None), answered
 
 
