@@ -62,6 +62,7 @@ OFF_TOPIC = re.compile(r"\b(?:civil|mechanical|electrical|chemical|structural|ge
 
 def match_of(title):
     """(role type, Exact or Related) for a title we want, otherwise (None, None)."""
+    title = title.replace("(", " ").replace(")", "").replace("  ", " ")
     title = re.sub(r"^(analyst|engineer|specialist|consultant), ([^,(-]+)", r"\2 \1", title, flags=re.I)  # "Analyst, marketing"
     for name, pat in ROLES:
         if pat.search(title):
@@ -79,9 +80,9 @@ def role_of(title):
 
 # Job Bank (Government of Canada): searched by title, newest first, all provinces, all levels.
 JOBBANK = "https://www.jobbank.gc.ca/jobsearch/jobsearch?searchstring={}&sort=D"
-JOBBANK_TERMS = ["business analyst", "business systems analyst", "business intelligence analyst", "systems analyst", "data analyst", "product analyst",
-                 "operations analyst", "go to market", "revenue operations", "sales operations", "solutions engineer", "marketing automation",
-                 "growth marketing", "digital marketing analyst", "AI automation", "artificial intelligence", "product owner", "digital transformation"]
+JOBBANK_TERMS = ["business analyst", "business systems analyst", "business intelligence analyst", "systems analyst", "data analyst", "marketing analyst",
+                 "operations analyst", "information technology analyst", "revenue operations", "sales operations", "sales engineer", "CRM",
+                 "digital marketing", "digital marketing analyst", "AI automation", "artificial intelligence", "automation specialist", "digital transformation"]
 
 
 def in_canada(locs):
@@ -224,8 +225,7 @@ def read_jobbank():
     print(f"Job Bank: {answered}/{len(JOBBANK_TERMS)} searches answered, {len(found)} postings read")
     blank = {f: sum(not j[f] for j in found.values()) for f in ("company", "location", "posted", "pay")}
     print("  missing details:", blank)
-    for j in sorted(found.values(), key=lambda j: j["posted"], reverse=True)[:40]:
-        print("  e.g.", j["posted"], "|", j["title"], "|", j["company"], "|", j["location"], "|", j["pay"], "| wanted:", bool(role_of(j["title"])))
+    print("  matching titles:", sorted({j["title"] for j in found.values() if role_of(j["title"])}))
     return (list(found.values()) if answered else None), answered
 
 
