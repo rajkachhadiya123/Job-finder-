@@ -14,7 +14,7 @@ Every 2 hours, looks for new business analyst, GTM engineer and AI growth jobs i
 ## Good to know
 
 - No email for several hours means a run failed or was delayed. If a run fails, GitHub shows a red cross in the Actions tab.
-- GitHub can start a run late when it is busy.
+- GitHub can start a run late or skip one when it is busy, so some gaps are longer than 2 hours. Nothing is lost: the next run picks up everything new.
 - Never put the app password in a file. To stop everything, delete the app password in your Google account.
 - To get senior and manager jobs too, set `SKIP_SENIOR = False` in `mailer.py`.
 - To change the titles, edit `ROLES`, `RELATED` and `JOBBANK_TERMS` in `mailer.py`.

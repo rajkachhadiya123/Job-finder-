@@ -107,20 +107,20 @@ def find_terms(text):
 
 
 # ---------------------------------------------------------------- fetching
-def fetch(url, etag=None):
+def fetch(url, etag=None, tries=2, timeout=40):
     """Returns (status, text, etag). Status 304 means nothing changed since last time."""
     headers = {"User-Agent": "canada-job-mailer (personal job search)", "Accept": "application/json, text/plain, */*"}
     if etag:
         headers["If-None-Match"] = etag
-    for attempt in (1, 2):
+    for attempt in range(1, tries + 1):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=40) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
                 return r.status, r.read().decode("utf-8", "replace"), r.headers.get("ETag")
         except urllib.error.HTTPError as e:
-            if e.code in (304, 404) or attempt == 2:
+            if e.code in (304, 404) or attempt == tries:
                 return e.code, "", etag
         except Exception as e:
-            if attempt == 2:
+            if attempt == tries:
                 return 0, str(e), etag
         time.sleep(1.5)
 
@@ -212,16 +212,22 @@ def parse_jobbank(text):
 
 def read_jobbank():
     """One slow request at a time: the site asks for 5 seconds between requests."""
-    found, answered = {}, 0
+    found, answered, failed, start = {}, 0, 0, time.time()
     for i, term in enumerate(JOBBANK_TERMS):
+        if failed >= 3 or time.time() - start > 300:  # a slow day at Job Bank must never hold up the email
+            print("  Job Bank is slow, skipping the rest until the next check")
+            break
         if i:
             time.sleep(5)
-        code, text, _ = fetch(JOBBANK.format(urllib.parse.quote_plus(term)))
+        code, text, _ = fetch(JOBBANK.format(urllib.parse.quote_plus(term)), tries=1, timeout=25)
         print(f"  {term}: {code}, {text.count('<article')} results")
         if code == 200 and "jobsearch" in text:
             answered += 1
+            failed = 0
             for j in parse_jobbank(text):
                 found[j["url"]] = j
+        else:
+            failed += 1
     print(f"Job Bank: {answered}/{len(JOBBANK_TERMS)} searches answered, {len(found)} postings read")
     blank = {f: sum(not j[f] for j in found.values()) for f in ("company", "location", "posted", "pay")}
     print("  missing details:", blank)
@@ -363,7 +369,7 @@ def build_xlsx(jobs, new_keys):
 
 
 # ---------------------------------------------------------------- email
-def send_mail(jobs, new_keys, first_run, warning):
+def send_mail(jobs, new_keys, first_run, warning, hours):
     user, password = os.environ.get("MAIL_USER", "").strip(), os.environ.get("MAIL_APP_PASSWORD", "").replace(" ", "").strip()
     to = os.environ.get("MAIL_TO", "").strip() or user
     if not user or not password:
@@ -379,8 +385,8 @@ def send_mail(jobs, new_keys, first_run, warning):
         subject = f"{n} in Canada: " + ", ".join(dict.fromkeys(re.sub(r"\s+", " ", j["company"] or "employer not named") for j in new[:3]))
         intro = f"{n} found. The attached Excel file has all {len(jobs)} open jobs, with new ones in green."
     else:
-        subject = "No new job postings in the last 2 hours"
-        intro = f"There are no new job postings since the last check, about 2 hours ago. The attached Excel file has the {len(jobs)} jobs that are still open."
+        subject = f"No new job postings in the last {hours} hours"
+        intro = f"There are no new job postings since the last check, about {hours} hours ago. The attached Excel file has the {len(jobs)} jobs that are still open."
     if warning:
         intro += " " + warning
     msg["Subject"] = subject
@@ -535,9 +541,10 @@ def run(dry=False):
     warning = ""
     if down or boards_down > 20:
         warning = f"Note: {len(down) + boards_down} job sources did not answer this time, so something could be missing. They are tried again at the next check."
-    send_mail(live, new_keys, first_run, warning)  # if this fails nothing is saved, so the next run tries again
+    send_mail(live, new_keys, first_run, warning, max(1, round((now - state.get("last_run", now - 7200)) / 3600)))  # if this fails nothing is saved, so the next run tries again
     for j in jobs.values():
         j["mailed"] = True
+    state["last_run"] = int(now)
     tmp = STATE.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=0, sort_keys=True), "utf-8")
     tmp.replace(STATE)
